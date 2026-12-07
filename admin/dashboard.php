@@ -4,6 +4,8 @@
    Memvalidasi role admin lalu menghitung total lagu, game, review, & komentar.
    ========================================================================== */
 require_once '../config/database.php';
+require_once '../includes/auth.php';
+requireAdmin();
 
 if (!isset($_SESSION['user_id']) || ($_SESSION['role'] ?? '') !== 'admin') {
     header("Location: login.php");
@@ -80,7 +82,6 @@ $games = $pdo->query("SELECT id, name FROM games ORDER BY name ASC")->fetchAll()
       <a class="selected" href="dashboard.php"><span>▦</span> Dashboard</a>
       <a href="review.php"><span>♫</span> Review Lagu</a>
       <a href="games.php"><span>◈</span> Game &amp; Lagu</a>
-      <a href="settings.php"><span>⚙</span> Pengaturan</a>
     </nav>
     <div class="admin-user"><span class="avatar">A</span><div><strong><?= e($_SESSION['user_name']) ?></strong><small>Administrator</small></div></div>
     <a class="logout-link" href="logout-warning.php">↪ <span>Logout</span></a>
