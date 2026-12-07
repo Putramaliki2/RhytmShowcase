@@ -3,6 +3,8 @@
    [BLOK 1] PROTEKSI ADMIN & INISIALISASI KOLOM COVER GAME
    ========================================================================== */
 require_once '../config/database.php';
+require_once '../includes/auth.php';
+requireAdmin();
 
 if (!isset($_SESSION['user_id']) || ($_SESSION['role'] ?? '') !== 'admin') {
     header("Location: login.php");
@@ -20,10 +22,7 @@ $error = '';
 
 /* ==========================================================================
    [BLOK 2] FUNGSI HELPER UPLOAD GAMBAR COVER / LOGO GAME
-   Memvalidasi ekstensi JPG/PNG/WEBP, menyimpan file ke ../assets/games/, dan
-   menghapus file lama jika diperbarui.
    ========================================================================== */
-// Helper upload gambar game
 function uploadGameCover(array $file, ?string $oldFile = null): ?string {
     if (empty($file['name']) || $file['error'] !== UPLOAD_ERR_OK) {
         return $oldFile;
@@ -48,9 +47,9 @@ function uploadGameCover(array $file, ?string $oldFile = null): ?string {
 }
 
 /* ==========================================================================
-   [BLOK 3] PEMROSESAN FORM (POST): TAMBAH GAME, UPDATE COVER, & TAMBAH LAGU
+   [BLOK 3] PEMROSESAN FORM (POST): GAME, LAGU, & HAPUS LAGU
    ========================================================================== */
-// Tambah Game Baru (tanpa deskripsi, langsung nama & cover/logo game)
+// Tambah Game Baru
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_game'])) {
     $gameName = trim($_POST['game_name'] ?? '');
 
@@ -89,7 +88,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['update_game_cover']))
     }
 }
 
-// Tambah Lagu Baru (termasuk upload cover_image)
+// Tambah Lagu Baru (wajib upload cover_image)
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_song'])) {
     $gameId     = (int)($_POST['game_id'] ?? 0);
     $title      = trim($_POST['title'] ?? '');
@@ -98,44 +97,73 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_song'])) {
     $duration   = trim($_POST['duration'] ?? '2:00');
     $difficulty = trim($_POST['difficulty'] ?? 'Normal');
     $pattern    = trim($_POST['pattern_count'] ?? '');
-    $coverTheme = trim($_POST['cover_theme'] ?? 'cover-blue');
+    $coverTheme = 'cover-cyan';
     $coverImage = null;
 
     if ($gameId <= 0 || strlen($title) < 2 || strlen($artist) < 2) {
         $error = 'Game, judul lagu, dan komposer wajib diisi.';
+    } elseif (empty($_FILES['cover_image']['name']) || $_FILES['cover_image']['error'] !== UPLOAD_ERR_OK) {
+        $error = 'Gambar cover lagu wajib diunggah.';
     } else {
-        if (!empty($_FILES['cover_image']['name']) && $_FILES['cover_image']['error'] === UPLOAD_ERR_OK) {
-            $allowedExt = ['jpg', 'jpeg', 'png', 'webp'];
-            $ext = strtolower(pathinfo($_FILES['cover_image']['name'], PATHINFO_EXTENSION));
+        $allowedExt = ['jpg', 'jpeg', 'png', 'webp'];
+        $ext = strtolower(pathinfo($_FILES['cover_image']['name'], PATHINFO_EXTENSION));
 
-            if (in_array($ext, $allowedExt, true)) {
-                $uploadDir = '../assets/covers/';
-                if (!is_dir($uploadDir)) {
-                    mkdir($uploadDir, 0777, true);
-                }
-                $fileName = 'cover_' . time() . '_' . mt_rand(1000, 9999) . '.' . $ext;
-                if (move_uploaded_file($_FILES['cover_image']['tmp_name'], $uploadDir . $fileName)) {
-                    $coverImage = $fileName;
-                }
+        if (!in_array($ext, $allowedExt, true)) {
+            $error = 'Format gambar cover lagu harus JPG, PNG, atau WEBP.';
+        } else {
+            $uploadDir = '../assets/covers/';
+            if (!is_dir($uploadDir)) {
+                mkdir($uploadDir, 0777, true);
+            }
+            $fileName = 'cover_' . time() . '_' . mt_rand(1000, 9999) . '.' . $ext;
+            if (move_uploaded_file($_FILES['cover_image']['tmp_name'], $uploadDir . $fileName)) {
+                $coverImage = $fileName;
+
+                $stmt = $pdo->prepare("
+                    INSERT INTO songs (game_id, title, artist, bpm, duration, difficulty, pattern_count, cover_theme, cover_image) 
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ");
+                $stmt->execute([$gameId, $title, $artist, $bpm, $duration, $difficulty, $pattern, $coverTheme, $coverImage]);
+                $msg = 'Lagu baru berhasil ditambahkan ke katalog.';
+            } else {
+                $error = 'Gagal mengunggah gambar cover lagu. Periksa izin folder assets/covers/.';
             }
         }
+    }
+}
 
-        $stmt = $pdo->prepare("
-            INSERT INTO songs (game_id, title, artist, bpm, duration, difficulty, pattern_count, cover_theme, cover_image) 
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ");
-        $stmt->execute([$gameId, $title, $artist, $bpm, $duration, $difficulty, $pattern, $coverTheme, $coverImage]);
-        $msg = 'Lagu baru berhasil ditambahkan ke katalog.';
+// Hapus Lagu dari Katalog
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['delete_song'])) {
+    $songId = (int)($_POST['song_id'] ?? 0);
+    if ($songId > 0) {
+        $stmtCover = $pdo->prepare("SELECT cover_image FROM songs WHERE id = ?");
+        $stmtCover->execute([$songId]);
+        $songCover = $stmtCover->fetchColumn();
+
+        if ($songCover && file_exists('../assets/covers/' . $songCover)) {
+            @unlink('../assets/covers/' . $songCover);
+        }
+
+        $del = $pdo->prepare("DELETE FROM songs WHERE id = ?");
+        $del->execute([$songId]);
+        $msg = 'Lagu berhasil dihapus dari katalog.';
     }
 }
 
 /* ==========================================================================
-   [BLOK 4] PENGAMBILAN DAFTAR GAME & TOTAL LAGU PER GAME
+   [BLOK 4] PENGAMBILAN DAFTAR GAME & DAFTAR SELURUH LAGU
    ========================================================================== */
 $games = $pdo->query("
     SELECT g.*, (SELECT COUNT(*) FROM songs s WHERE s.game_id = g.id) AS total_songs 
     FROM games g 
     ORDER BY g.name ASC
+")->fetchAll();
+
+$songs = $pdo->query("
+    SELECT s.*, g.name AS game_name 
+    FROM songs s 
+    JOIN games g ON s.game_id = g.id 
+    ORDER BY s.id DESC
 ")->fetchAll();
 ?>
 <!doctype html>
@@ -146,6 +174,12 @@ $games = $pdo->query("
   <title>Game &amp; Lagu — RhythmShowcase Admin</title>
   <link rel="stylesheet" href="../assets/base.css?v=3">
   <link rel="stylesheet" href="../assets/admin.css?v=3">
+  <style>
+    @keyframes fadeInModal {
+      from { opacity: 0; transform: scale(0.95); }
+      to { opacity: 1; transform: scale(1); }
+    }
+  </style>
 </head>
 <body class="admin-page">
   <!-- [BLOK 5] TOPBAR & SIDEBAR NAVIGASI ADMIN -->
@@ -161,7 +195,6 @@ $games = $pdo->query("
       <a href="dashboard.php"><span>▦</span> Dashboard</a>
       <a href="review.php"><span>♫</span> Review Lagu</a>
       <a class="selected" href="games.php"><span>◈</span> Game &amp; Lagu</a>
-      <a href="settings.php"><span>⚙</span> Pengaturan</a>
     </nav>
     <div class="admin-user"><span class="avatar">A</span><div><strong><?= e($_SESSION['user_name']) ?></strong><small>Administrator</small></div></div>
     <a class="logout-link" href="logout-warning.php">↪ <span>Logout</span></a>
@@ -171,7 +204,7 @@ $games = $pdo->query("
     <div class="admin-heading">
       <div>
         <h1>Manajemen Game &amp; Lagu</h1>
-        <p class="muted">Tambahkan kategori rhythm game, upload logo/banner game untuk slider Home, dan daftarkan lagu.</p>
+        <p class="muted">Tambahkan kategori rhythm game, upload logo/banner game untuk slider Home, dan kelola daftar lagu.</p>
       </div>
     </div>
 
@@ -261,42 +294,164 @@ $games = $pdo->query("
           </div>
           <div>
             <label for="song-duration" style="display:block; font-size:10px; margin-bottom:4px;">Durasi</label>
-            <input id="song-duration" name="duration" type="text" value="2:15" placeholder="2:15" style="width:100%; height:34px; padding:0 10px;">
+            <input 
+              id="song-duration" 
+              name="duration" 
+              type="text" 
+              inputmode="numeric" 
+              pattern="^[0-9]{1,2}:[0-5][0-9]$" 
+              minlength="4"
+              maxlength="4"
+              placeholder="Contoh: 2:15"
+              oninput="formatExactDuration(this)"
+              style="width:100%; height:34px; padding:0 10px;"
+              required
+              >
           </div>
         </div>
 
-        <div class="form-grid">
-          <div>
-            <label for="song-diff" style="display:block; font-size:10px; margin-bottom:4px;">Kesulitan</label>
-            <select id="song-diff" name="difficulty" style="width:100%; height:34px; padding:0 10px;">
-              <option value="Pemula">Pemula</option>
-              <option value="Normal">Normal</option>
-              <option value="Hard">Hard</option>
-              <option value="Veteran">Veteran</option>
-              <option value="Master">Master</option>
-            </select>
-          </div>
-          <div>
-            <label for="song-theme" style="display:block; font-size:10px; margin-bottom:4px;">Warna Kartu</label>
-            <select id="song-theme" name="cover_theme" style="width:100%; height:34px; padding:0 10px;">
-              <option value="cover-pink">Pink</option>
-              <option value="cover-violet">Violet</option>
-              <option value="cover-blue">Blue</option>
-              <option value="cover-cyan">Cyan</option>
-              <option value="cover-gold">Gold</option>
-              <option value="cover-green">Green</option>
-            </select>
-          </div>
+        <div>
+          <label for="song-diff" style="display:block; font-size:10px; margin-bottom:4px;">Kesulitan</label>
+          <select id="song-diff" name="difficulty" style="width:100%; height:34px; padding:0 10px;">
+            <option value="Pemula">Pemula</option>
+            <option value="Normal">Normal</option>
+            <option value="Hard">Hard</option>
+            <option value="Veteran">Veteran</option>
+            <option value="Master">Master</option>
+          </select>
         </div>
 
         <div style="margin-top:10px;">
-          <label for="song-cover" style="display:block; font-size:10px; margin-bottom:4px;">Gambar Cover Lagu (Opsional — JPG/PNG/WEBP)</label>
-          <input id="song-cover" name="cover_image" type="file" accept="image/jpeg,image/png,image/webp" style="width:100%; padding:5px; font-size:10px;">
+          <label for="song-cover" style="display:block; font-size:10px; margin-bottom:4px;">Gambar Cover Lagu (Wajib — JPG/PNG/WEBP)</label>
+          <input id="song-cover" name="cover_image" type="file" accept="image/jpeg,image/png,image/webp" required style="width:100%; padding:5px; font-size:10px;">
         </div>
 
         <button class="button button-primary" type="submit" name="save_song" style="margin-top:14px;">Simpan Lagu</button>
       </form>
     </div>
+
+    <!-- ====================================================================
+         [BLOK 8] TABEL DAFTAR LAGU TERDAFTAR (CEK & HAPUS LAGU)
+         ==================================================================== -->
+    <section class="info-card" style="margin-top:22px; padding:14px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <div>
+          <h2 style="font-size:13px; margin:0;">Daftar Lagu Terdaftar (<?= count($songs) ?>)</h2>
+          <p class="muted" style="font-size:10px; margin-top:2px;">Cek seluruh lagu yang sudah masuk ke katalog atau hapus jika tidak diperlukan.</p>
+        </div>
+      </div>
+
+      <div style="overflow-x:auto;">
+        <table style="width:100%; border-collapse:collapse; font-size:11px; text-align:left;">
+          <thead>
+            <tr style="border-bottom:1px solid #203952; color:#91a5b9;">
+              <th style="padding:8px;">Cover</th>
+              <th style="padding:8px;">Judul Lagu &amp; Artis</th>
+              <th style="padding:8px;">Game</th>
+              <th style="padding:8px;">BPM / Durasi</th>
+              <th style="padding:8px;">Kesulitan</th>
+              <th style="padding:8px; text-align:right;">Aksi</th>
+            </tr>
+          </thead>
+          <tbody>
+            <?php if ($songs): ?>
+              <?php foreach ($songs as $s): ?>
+                <tr style="border-bottom:1px solid #162b40;">
+                  <td style="padding:8px;">
+                    <?php if (!empty($s['cover_image'])): ?>
+                      <img src="../assets/covers/<?= e($s['cover_image']) ?>" alt="<?= e($s['title']) ?>" style="width:40px; height:40px; object-fit:cover; border-radius:6px; border:1px solid #2b4761;">
+                    <?php else: ?>
+                      <span class="table-icon" style="width:40px; height:40px;">♫</span>
+                    <?php endif; ?>
+                  </td>
+                  <td style="padding:8px;">
+                    <strong style="display:block; color:#eef5fc;"><?= e($s['title']) ?></strong>
+                    <span class="muted" style="font-size:10px;"><?= e($s['artist']) ?></span>
+                  </td>
+                  <td style="padding:8px;"><span class="tag"><?= e($s['game_name']) ?></span></td>
+                  <td style="padding:8px;"><?= (int)$s['bpm'] ?> BPM · <?= e($s['duration']) ?></td>
+                  <td style="padding:8px;"><span class="tag bright"><?= e($s['difficulty']) ?></span></td>
+                  <td style="padding:8px; text-align:right; white-space:nowrap;">
+                    <a class="button button-secondary" href="../user/detail.php?id=<?= (int)$s['id'] ?>" target="_blank" style="min-height:26px; padding:0 10px; font-size:9px;">Detail</a>
+                    <button 
+                      type="button" 
+                      class="button button-warning" 
+                      onclick="openDeleteModal(<?= (int)$s['id'] ?>, '<?= e(addslashes($s['title'])) ?>', '<?= e(addslashes($s['artist'])) ?>')"
+                      style="min-height:26px; padding:0 10px; font-size:9px; cursor:pointer;">
+                      Hapus
+                    </button>
+                  </td>
+                </tr>
+              <?php endforeach; ?>
+            <?php else: ?>
+              <tr>
+                <td colspan="6" class="muted" style="padding:14px; text-align:center;">Belum ada lagu yang terdaftar.</td>
+              </tr>
+            <?php endif; ?>
+          </tbody>
+        </table>
+      </div>
+    </section>
   </main>
+
+  <!-- ======================================================================
+       [BLOK 9] MODAL KONFIRMASI HAPUS LAGU (CUSTOM WARNING DIALOG)
+       ====================================================================== -->
+  <div id="delete-song-modal" style="display:none; position:fixed; inset:0; z-index:999; background:rgba(4, 12, 22, 0.78); backdrop-filter:blur(4px); align-items:center; justify-content:center; padding:16px;">
+    <div style="width:100%; max-width:400px; background:#0f2136; border:1px solid #f26a73; border-radius:12px; padding:20px; box-shadow:0 20px 40px rgba(0,0,0,0.55); animation:fadeInModal 0.18s ease;">
+      <div style="display:flex; align-items:center; gap:10px; margin-bottom:10px;">
+        <span style="width:32px; height:32px; border-radius:8px; background:rgba(242,106,115,0.16); border:1px solid rgba(242,106,115,0.45); color:#f26a73; display:grid; place-items:center; font-weight:700; font-size:15px;">!</span>
+        <div>
+          <p style="margin:0; font-size:10px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:#f26a73;">PERINGATAN PENGHAPUSAN</p>
+          <h3 style="margin:2px 0 0; font-size:14px; color:#eef5fc;">Hapus Lagu dari Katalog?</h3>
+        </div>
+      </div>
+
+      <p style="font-size:11px; line-height:1.55; color:#91a5b9; margin:10px 0 14px;">
+        Anda akan menghapus lagu <strong id="modal-song-title" style="color:#eef5fc;"></strong> (<span id="modal-song-artist"></span>).<br>
+        Tindakan ini <strong style="color:#f26a73;">tidak dapat dibatalkan</strong> dan file cover lagu juga akan dihapus permanen.
+      </p>
+
+      <form action="games.php" method="post" style="display:flex; justify-content:flex-end; gap:8px;">
+        <input type="hidden" name="song_id" id="modal-song-id" value="">
+        <button type="button" onclick="closeDeleteModal()" class="button button-secondary" style="min-height:32px; padding:0 14px; font-size:10px; cursor:pointer;">
+          Batal
+        </button>
+        <button type="submit" name="delete_song" class="button button-warning" style="min-height:32px; padding:0 14px; font-size:10px; background:#f26a73; color:#071321; border-color:#f26a73; font-weight:700; cursor:pointer;">
+          Ya, Hapus Permanen
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <script>
+    const deleteModal = document.getElementById('delete-song-modal');
+    const modalSongId = document.getElementById('modal-song-id');
+    const modalSongTitle = document.getElementById('modal-song-title');
+    const modalSongArtist = document.getElementById('modal-song-artist');
+
+    function openDeleteModal(id, title, artist) {
+      modalSongId.value = id;
+      modalSongTitle.textContent = title;
+      modalSongArtist.textContent = artist;
+      deleteModal.style.display = 'flex';
+    }
+
+    function closeDeleteModal() {
+      deleteModal.style.display = 'none';
+    }
+
+    deleteModal.addEventListener('click', function (e) {
+      if (e.target === deleteModal) {
+        closeDeleteModal();
+      }
+    });
+
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && deleteModal.style.display === 'flex') {
+        closeDeleteModal();
+      }
+    });
+  </script>
 </body>
 </html>
